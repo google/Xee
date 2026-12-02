@@ -48,7 +48,7 @@ Lazy arrays only materialize when you perform computations. Use Xarray operation
 ## Troubleshooting Slowdowns
 
 1. Inspect task graph size: `ds['var'].data.__dask_graph__()` (diagnostic only).
-2. Verify you're not re-initializing EE in each worker.
+2. Initialize EE once per worker instead of on every task (see "Using Xee with Dask" in the [User Guide](guide.md)).
 3. Reduce concurrency; watch for fewer 429 responses.
 4. Narrow AOI or temporal range.
 
