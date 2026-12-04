@@ -162,6 +162,145 @@ temp_slice = ds['temperature_2m'].isel(time=0)
 temp_slice.plot()
 ```
 
+## Using Xee with Dask
+
+Pass `chunks` to `xr.open_dataset(..., engine='ee')` to load Earth Engine data
+as Dask-backed arrays for parallel, lazy computation. Both plain asset IDs and
+`ee://...` URIs are accepted.
+
+When using Dask's default threaded scheduler (without `dask.distributed`), tasks
+run in your current Python process where Earth Engine is already initialized:
+
+```python
+import ee
+import shapely
+import xarray as xr
+from xee import helpers
+
+# Use the high-volume endpoint for stored collections.
+# Omit opt_url (standard endpoint) for computed collections.
+ee.Initialize(
+    project='YOUR-PROJECT-ID',
+    opt_url='https://earthengine-highvolume.googleapis.com',
+)
+
+aoi = shapely.geometry.box(113.33, -43.63, 153.56, -10.66)
+grid_params = helpers.fit_geometry(
+    geometry=aoi,
+    grid_crs='EPSG:4326',
+    grid_shape=(256, 256),
+)
+
+ds = xr.open_dataset(
+    'ee://ECMWF/ERA5_LAND/MONTHLY_AGGR',
+    engine='ee',
+    **grid_params,
+    chunks={'time': 12},
+)
+```
+
+For a `dask.distributed` cluster, each worker process runs independently and
+must initialize Earth Engine with valid credentials. You can either enable
+Xee's built-in worker initialization or register a `WorkerPlugin`.
+
+### Built-in worker initialization
+
+Set `ee_init_if_necessary=True` and pass `ee_init_kwargs` so workers initialize
+Earth Engine automatically when needed using Application Default Credentials:
+
+```python
+from dask.distributed import Client
+import ee
+import xarray as xr
+from xee import helpers
+
+client = Client(n_workers=4)
+
+ee.Initialize(
+    project='YOUR-PROJECT-ID',
+    opt_url='https://earthengine-highvolume.googleapis.com',
+)
+ic = ee.ImageCollection('ECMWF/ERA5_LAND/MONTHLY_AGGR')
+grid_params = helpers.extract_grid_params(ic)
+
+ds = xr.open_dataset(
+    ic,
+    engine='ee',
+    **grid_params,
+    chunks={'time': 12},
+    ee_init_if_necessary=True,
+    ee_init_kwargs={
+        'project': 'YOUR-PROJECT-ID',
+        'opt_url': 'https://earthengine-highvolume.googleapis.com',
+    },
+)
+```
+
+### WorkerPlugin initialization
+
+If you need custom credential handling or want to initialize Earth Engine once
+when each worker starts, register a `dask.distributed.WorkerPlugin`:
+
+```python
+from dask.distributed import Client, WorkerPlugin
+import ee
+import shapely
+import xarray as xr
+from xee import helpers
+
+
+class EEPlugin(WorkerPlugin):
+  """Initialize Earth Engine once on each Dask worker."""
+
+  def __init__(self, **ee_init_kwargs):
+    self.ee_init_kwargs = ee_init_kwargs
+
+  def setup(self, worker):
+    del worker  # Unused.
+    try:
+      ee.Initialize(**self.ee_init_kwargs)
+    except ee.EEException:
+      ee.Authenticate()
+      ee.Initialize(**self.ee_init_kwargs)
+
+
+client = Client(n_workers=4)
+client.register_plugin(
+    EEPlugin(
+        project='YOUR-PROJECT-ID',
+        opt_url='https://earthengine-highvolume.googleapis.com',
+    )
+)
+
+ee.Initialize(
+    project='YOUR-PROJECT-ID',
+    opt_url='https://earthengine-highvolume.googleapis.com',
+)
+
+aoi = shapely.geometry.box(113.33, -43.63, 153.56, -10.66)
+grid_params = helpers.fit_geometry(
+    geometry=aoi,
+    grid_crs='EPSG:4326',
+    grid_scale=(0.25, -0.25),
+)
+
+ds = xr.open_dataset(
+    'ECMWF/ERA5_LAND/MONTHLY_AGGR',
+    engine='ee',
+    **grid_params,
+    chunks={'time': 12},
+)
+```
+
+Note that calling `ee.Authenticate()` inside `setup` only works in interactive
+local environments where browser or token prompts are accessible. On remote
+clusters, configure Application Default Credentials or service-account
+credentials on the workers beforehand.
+
+For worker concurrency and quota tuning, see
+[Performance & Limits](performance.md). For full parameter details, see
+[Open Dataset Reference](open_dataset.md).
+
 ## Further Resources
 
 - [Core Concepts](concepts.md)
