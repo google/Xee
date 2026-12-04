@@ -47,11 +47,25 @@ body:
       label: Relevant log output
       description: Please copy and paste any relevant log output. This will be automatically formatted into code, so no need for backticks.
       render: shell
-  - type: input
+  - type: textarea
     id: version
     attributes:
-      label: Xee Version
-      description: What version of Xee are you running?
+      label: Package Versions
+      description: |
+        Please run the following snippet in your Python environment and paste the output below:
+
+        ```python
+        import sys
+        import ee
+        import xarray as xr
+        import xee
+
+        print(f'Python version = {sys.version}')
+        print(f'earthengine-api version = {ee.__version__}')
+        print(f'xee version = {xee.__version__}')
+        print(f'xarray version = {xr.__version__}')
+        ```
+      render: shell
     validations:
       required: true
   - type: input
