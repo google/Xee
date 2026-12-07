@@ -81,11 +81,14 @@ The release process follows a safe **Draft ➔ Review ➔ Publish** workflow.
 ### Step 3: Verify PyPI and Merge Conda-Forge PR
 1. **PyPI Publishing (Automated)**:
    * Publishing the GitHub release in the web UI automatically triggers the
-     **`Publish to PyPI`** workflow.
+     **`Publish to PyPI`** workflow, which stages the built artifacts and
+     triggers an OSS Exit Gate upload to PyPI.
    * Check the
      **[Actions](https://github.com/google/Xee/actions/workflows/publish.yml)**
-     tab to verify the build and upload succeed.
-   * Verify the new version is live on [PyPI](https://pypi.org/project/xee).
+     tab to verify the staging and manifest upload succeed.
+   * Verify the new version is live on [PyPI](https://pypi.org/project/xee)
+     (allow a short delay after the Actions workflow completes for Exit Gate
+     publishing).
 2. **Conda-Forge Feedstock (Action Required)**:
    * Within ~1 hour of the PyPI publish, the `regro-cf-autotick-bot` will
      automatically open a version bump PR on the
