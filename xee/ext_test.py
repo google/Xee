@@ -1,14 +1,16 @@
 """Xee Unit Tests."""
 
+import time
+from unittest import mock
 from absl.testing import absltest
 from absl.testing import parameterized
-import numpy as np
 import affine
+import numpy as np
 import shapely
-from unittest import mock
 import xee
 from xee import ext
 from xee import helpers
+from xee import retries
 
 
 class EEStoreStandardDatatypesTest(parameterized.TestCase):
@@ -221,6 +223,106 @@ class EEStoreTest(parameterized.TestCase):
           shape_2d=(360, 180),
       )
 
+  @mock.patch.object(
+      ext.EarthEngineStore,
+      'get_info',
+      new_callable=mock.PropertyMock,
+  )
+  def test_getinfo_kwargs_defaults_and_overrides(self, mock_get_info):
+    mock_get_info.return_value = {
+        'size': 1,
+        'props': {},
+        'first': {
+            'bands': [{
+                'id': 'b1',
+                'data_type': {'type': 'PixelType', 'precision': 'float'},
+            }]
+        },
+    }
+
+    default_store = xee.EarthEngineStore(
+        image_collection=mock.MagicMock(),
+        crs='EPSG:4326',
+        crs_transform=(1.0, 0.0, -180.0, 0.0, -1.0, 90.0),
+        shape_2d=(360, 180),
+    )
+    self.assertEqual(default_store.getinfo_kwargs['initial_delay'], 1000)
+    self.assertEqual(default_store.getinfo_kwargs['max_retries'], 6)
+
+    configured_store = xee.EarthEngineStore(
+        image_collection=mock.MagicMock(),
+        crs='EPSG:4326',
+        crs_transform=(1.0, 0.0, -180.0, 0.0, -1.0, 90.0),
+        shape_2d=(360, 180),
+        getinfo_kwargs={'max_retries': 9},
+    )
+    self.assertEqual(configured_store.getinfo_kwargs['initial_delay'], 1000)
+    self.assertEqual(configured_store.getinfo_kwargs['max_retries'], 9)
+
+  @mock.patch.object(retries, 'robust_call', autospec=True)
+  @mock.patch.object(ext.ee, 'List')
+  @mock.patch.object(ext.ee, 'Reducer')
+  def test_get_info_uses_retry_settings(
+      self, mock_reducer, mock_ee_list, mock_robust_call
+  ):
+    store = object.__new__(xee.EarthEngineStore)
+    store.image_collection = mock.MagicMock()
+    store.primary_dim_property = 'system:time_start'
+    store.getinfo_kwargs = {'max_retries': 9, 'initial_delay': 1200}
+    mock_reducer.toList.return_value.repeat.return_value = mock.MagicMock()
+
+    mock_ee_list.return_value.getInfo.return_value = [
+        1,
+        {},
+        {
+            'bands': [{
+                'id': 'b1',
+                'data_type': {'type': 'PixelType', 'precision': 'float'},
+            }]
+        },
+        (['id-1'], [123456]),
+    ]
+    mock_robust_call.side_effect = lambda fn, **kwargs: fn()
+
+    info = store.get_info
+
+    kwargs = mock_robust_call.call_args.kwargs
+    self.assertEqual(kwargs['catch'], ext.ee.ee_exception.EEException)
+    self.assertEqual(kwargs['max_retries'], 9)
+    self.assertEqual(kwargs['initial_delay'], 1200)
+    self.assertEqual(info['size'], 1)
+    mock_ee_list.return_value.getInfo.assert_called_once_with()
+
+  def test_entrypoint_open_dataset_forwards_getinfo_kwargs(self):
+    class FakeImageCollection:
+      pass
+
+    fake_ic = FakeImageCollection()
+    with (
+        mock.patch.object(ext.ee, 'ImageCollection', FakeImageCollection),
+        mock.patch.object(
+            ext.ee.data, 'getUserAgent', return_value=f'Xee/{ext.__version__}'
+        ),
+        mock.patch.object(
+            ext.EarthEngineStore, 'open', autospec=True
+        ) as mock_store_open,
+        mock.patch.object(
+            ext.backends_store, 'StoreBackendEntrypoint', autospec=True
+        ),
+    ):
+      ext.EarthEngineBackendEntrypoint().open_dataset(
+          fake_ic,
+          crs='EPSG:4326',
+          crs_transform=(1.0, 0.0, -180.0, 0.0, -1.0, 90.0),
+          shape_2d=(360, 180),
+          getinfo_kwargs={'max_retries': 8, 'initial_delay': 1500},
+      )
+
+    self.assertEqual(
+        mock_store_open.call_args.kwargs['getinfo_kwargs'],
+        {'max_retries': 8, 'initial_delay': 1500},
+    )
+
 
 class ParseEEInitKwargsTest(absltest.TestCase):
 
@@ -383,6 +485,103 @@ class GridHelpersTest(absltest.TestCase):
     # y_scale = -1.001 / 10 = -0.1001, rounded to -0.1
     self.assertAlmostEqual(grid_dict['crs_transform'][0], 0.1)
     self.assertAlmostEqual(grid_dict['crs_transform'][4], -0.1)
+
+  @mock.patch.object(retries, 'robust_call', autospec=True)
+  def test_geometry_to_bounds_uses_retry_settings(self, mock_robust_call):
+    mock_robust_call.side_effect = lambda fn, **kwargs: fn()
+    geom = mock.MagicMock()
+    geom.bounds.return_value.getInfo.return_value = {
+        'coordinates': [[[1.0, 2.0], [3.0, 2.0], [3.0, 5.0], [1.0, 5.0]]]
+    }
+
+    bounds = ext.geometry_to_bounds(
+        geom,
+        getinfo_kwargs={'max_retries': 8, 'initial_delay': 1400},
+    )
+
+    kwargs = mock_robust_call.call_args.kwargs
+    self.assertEqual(kwargs['catch'], ext.ee.ee_exception.EEException)
+    self.assertEqual(kwargs['max_retries'], 8)
+    self.assertEqual(kwargs['initial_delay'], 1400)
+    self.assertEqual(bounds, (1.0, 2.0, 3.0, 5.0))
+    geom.bounds.return_value.getInfo.assert_called_once_with()
+
+  @mock.patch.object(retries, 'robust_call', autospec=True)
+  def test_extract_grid_params_uses_retry_settings(self, mock_robust_call):
+    class FakeImage:
+      pass
+
+    class FakeImageCollection:
+      pass
+
+    image = FakeImage()
+    image.select = mock.MagicMock()
+    image.select.return_value.getInfo.return_value = {
+        'bands': [{
+            'crs': 'EPSG:4326',
+            'crs_transform': [1.0, 0.0, 2.0, 0.0, -1.0, 3.0],
+            'dimensions': [4, 5],
+        }]
+    }
+    mock_robust_call.side_effect = lambda fn, **kwargs: fn()
+
+    with (
+        mock.patch.object(helpers.ee, 'Image', FakeImage),
+        mock.patch.object(helpers.ee, 'ImageCollection', FakeImageCollection),
+    ):
+      params = helpers.extract_grid_params(
+          image,
+          getinfo_kwargs={'max_retries': 7, 'initial_delay': 1300},
+      )
+
+    kwargs = mock_robust_call.call_args.kwargs
+    self.assertEqual(kwargs['catch'], helpers.ee.ee_exception.EEException)
+    self.assertEqual(kwargs['max_retries'], 7)
+    self.assertEqual(kwargs['initial_delay'], 1300)
+    self.assertEqual(params['crs'], 'EPSG:4326')
+    self.assertEqual(params['shape_2d'], (4, 5))
+    image.select.assert_called_once_with(0)
+    image.select.return_value.getInfo.assert_called_once_with()
+
+
+class RobustCallTest(absltest.TestCase):
+
+  def test_returns_on_first_success(self):
+    self.assertEqual(retries.robust_call(lambda: 'ok'), 'ok')
+
+  @mock.patch.object(time, 'sleep', autospec=True)
+  def test_retries_until_success(self, mock_sleep):
+    attempts = {'count': 0}
+
+    def flaky():
+      attempts['count'] += 1
+      if attempts['count'] < 3:
+        raise ValueError('transient')
+      return 'done'
+
+    result = retries.robust_call(
+        flaky, catch=ValueError, max_retries=3, initial_delay=100
+    )
+    self.assertEqual(result, 'done')
+    self.assertEqual(attempts['count'], 3)
+    self.assertEqual(mock_sleep.call_count, 2)
+
+  @mock.patch.object(time, 'sleep', autospec=True)
+  def test_raises_after_exhausting_retries(self, mock_sleep):
+    def always_fails():
+      raise ValueError('persistent')
+
+    with self.assertRaisesRegex(ValueError, 'persistent'):
+      retries.robust_call(
+          always_fails, catch=ValueError, max_retries=2, initial_delay=100
+      )
+    self.assertEqual(mock_sleep.call_count, 2)
+
+  def test_negative_retry_params_raise_value_error(self):
+    with self.assertRaises(ValueError):
+      retries.robust_call(lambda: None, max_retries=-1)
+    with self.assertRaises(ValueError):
+      retries.robust_call(lambda: None, initial_delay=-1)
 
 
 if __name__ == '__main__':
