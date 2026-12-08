@@ -89,5 +89,5 @@ Differences:
     does fit an internal chunking scheme, chunking schemes are a lot more
     fungible.
 
-We hope that this comparison provides the user with a set of useful precedents for
-working with cloud-based datasets.
+We hope that this comparison provides the user with a set of useful precedents
+for working with cloud-based datasets.
