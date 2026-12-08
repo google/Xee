@@ -176,6 +176,15 @@ you may see in user docs and backend API docs.
 - Tune conservatively (`max_retries`, `initial_delay`) and prefer reducing
   concurrency before aggressive retry expansion.
 
+### `getinfo_kwargs` (`dict[str, int] | None`)
+
+- Default: `None` (uses internal defaults: `max_retries=6`,
+  `initial_delay=1000` ms).
+- Retry/backoff tuning for Earth Engine `getInfo()` calls during dataset setup,
+  `geometry_to_bounds`, and `helpers.extract_grid_params`.
+- Starts with a longer default initial delay than `getitem_kwargs` to reduce
+  setup-time retry bursts against metadata endpoints.
+
 ### `fast_time_slicing` (`bool`)
 
 - Default: `False`.

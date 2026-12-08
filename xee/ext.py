@@ -41,6 +41,7 @@ from xarray.backends import common
 from xarray.backends import store as backends_store
 from xarray.core import indexing
 from xarray.core import utils
+from xee import retries
 from xee import types
 
 import ee
@@ -128,6 +129,8 @@ class EarthEngineStore(common.AbstractDataStore):
       'initial_delay': 500,
   }
 
+  GETINFO_KWARGS: dict[str, int] = dict(retries.DEFAULT_GETINFO_KWARGS)
+
   SCALE_UNITS: dict[str, int] = {
       'degree': 1,
       'metre': 10_000,
@@ -167,6 +170,7 @@ class EarthEngineStore(common.AbstractDataStore):
       executor_kwargs: dict[str, Any] | None = None,
       getitem_kwargs: dict[str, int] | None = None,
       fast_time_slicing: bool = False,
+      getinfo_kwargs: dict[str, int] | None = None,
   ) -> EarthEngineStore:
     """Create an EarthEngineStore for a normalized ImageCollection input.
 
@@ -193,6 +197,7 @@ class EarthEngineStore(common.AbstractDataStore):
       executor_kwargs: Optional ThreadPoolExecutor kwargs for parallel fetches.
       getitem_kwargs: Optional retry/backoff overrides for robust item fetches.
       fast_time_slicing: Enable faster ID-based time slicing path.
+      getinfo_kwargs: Optional retry/backoff overrides for ``getInfo()`` calls.
 
     Returns:
       A configured ``EarthEngineStore`` instance.
@@ -218,6 +223,7 @@ class EarthEngineStore(common.AbstractDataStore):
         executor_kwargs=executor_kwargs,
         getitem_kwargs=getitem_kwargs,
         fast_time_slicing=fast_time_slicing,
+        getinfo_kwargs=getinfo_kwargs,
     )
 
   def __init__(
@@ -237,6 +243,7 @@ class EarthEngineStore(common.AbstractDataStore):
       executor_kwargs: dict[str, Any] | None = None,
       getitem_kwargs: dict[str, int] | None = None,
       fast_time_slicing: bool = False,
+      getinfo_kwargs: dict[str, int] | None = None,
   ):
     # Ensure crs_transform is a tuple and create the affine.Affine object.
     if isinstance(crs_transform, affine.Affine):
@@ -265,6 +272,7 @@ class EarthEngineStore(common.AbstractDataStore):
     self.executor_kwargs = executor_kwargs
 
     self.getitem_kwargs = {**self.GETITEM_KWARGS, **(getitem_kwargs or {})}
+    self.getinfo_kwargs = {**self.GETINFO_KWARGS, **(getinfo_kwargs or {})}
 
     self.image_collection = image_collection
     if n_images != -1:
@@ -295,7 +303,7 @@ class EarthEngineStore(common.AbstractDataStore):
     if chunks == -1:
       self.chunks = -1
     elif chunks is not None and chunks != 'auto':
-      self.chunks = self._assign_index_chunks(chunks)
+      self.chunks = self._assign_index_chunks(chunks)  # pyrefly: ignore[bad-argument-type]
 
     self.preferred_chunks = self._assign_preferred_chunks()
     if mask_value is None:
@@ -335,9 +343,13 @@ class EarthEngineStore(common.AbstractDataStore):
         )
     )
 
-    info = ee.List([rpc for _, rpc in rpcs]).getInfo()
+    info = retries.robust_call(
+        lambda: ee.List([rpc for _, rpc in rpcs]).getInfo(),
+        catch=ee.ee_exception.EEException,
+        **self.getinfo_kwargs,
+    )
 
-    return dict(zip((name for name, _ in rpcs), info))
+    return dict(zip((name for name, _ in rpcs), info))  # pyrefly: ignore[bad-argument-type]
 
   @property
   def image_collection_properties(self) -> tuple[list[str], list[str]]:
@@ -421,9 +433,9 @@ class EarthEngineStore(common.AbstractDataStore):
       chunks[x_dim_name] = self.PREFERRED_CHUNKS['width']
       chunks[y_dim_name] = self.PREFERRED_CHUNKS['height']
     else:
-      chunks[self.primary_dim_name] = self.chunks['index']
-      chunks[x_dim_name] = self.chunks['width']
-      chunks[y_dim_name] = self.chunks['height']
+      chunks[self.primary_dim_name] = self.chunks['index']  # pyrefly: ignore[bad-index]
+      chunks[x_dim_name] = self.chunks['width']  # pyrefly: ignore[bad-index]
+      chunks[y_dim_name] = self.chunks['height']  # pyrefly: ignore[bad-index]
     return chunks
 
   def project(self, bbox: types.BBox) -> types.Grid:
@@ -686,10 +698,21 @@ def _ee_bounds_to_bounds(bounds: dict[str, Any]) -> types.Bounds:
   return x_min, y_min, x_max, y_max
 
 
-def geometry_to_bounds(geom: ee.Geometry) -> types.Bounds:
+def geometry_to_bounds(
+    geom: ee.Geometry,
+    getinfo_kwargs: dict[str, int] | None = None,
+) -> types.Bounds:
   """Finds the CRS bounds from a ee.Geometry polygon."""
-  bounds = geom.bounds().getInfo()
-  return _ee_bounds_to_bounds(bounds)
+  resolved_getinfo_kwargs = {
+      **EarthEngineStore.GETINFO_KWARGS,
+      **(getinfo_kwargs or {}),
+  }
+  bounds = retries.robust_call(
+      lambda: geom.bounds().getInfo(),
+      catch=ee.ee_exception.EEException,
+      **resolved_getinfo_kwargs,
+  )
+  return _ee_bounds_to_bounds(bounds)  # pyrefly: ignore[bad-argument-type]
 
 
 class EarthEngineBackendArray(backends.BackendArray):
@@ -862,7 +885,7 @@ class EarthEngineBackendArray(backends.BackendArray):
       ):
         tiles[i][j][k] = arr
 
-    out = np.block(tiles)
+    out = np.block(tiles)  # pyrefly: ignore[no-matching-overload]
 
     if squeeze_axes:
       out = np.squeeze(out, squeeze_axes)
@@ -912,7 +935,7 @@ class EarthEngineBackendEntrypoint(backends.BackendEntrypoint):
       )
     return f'{parsed.netloc}{parsed.path}'
 
-  def guess_can_open(
+  def guess_can_open(  # pyrefly: ignore[bad-override]
       self, filename_or_obj: str | os.PathLike[Any] | ee.ImageCollection
   ) -> bool:  # type: ignore
     """Returns True if the candidate is a valid ImageCollection."""
@@ -926,7 +949,7 @@ class EarthEngineBackendEntrypoint(backends.BackendEntrypoint):
     except ee.EEException:
       return False
 
-  def open_dataset(
+  def open_dataset(  # pyrefly: ignore[bad-override]
       self,
       filename_or_obj: str | os.PathLike[Any] | ee.ImageCollection,
       crs: CrsType,
@@ -950,15 +973,15 @@ class EarthEngineBackendEntrypoint(backends.BackendEntrypoint):
       executor_kwargs: dict[str, Any] | None = None,
       getitem_kwargs: dict[str, int] | None = None,
       fast_time_slicing: bool = False,
+      getinfo_kwargs: dict[str, int] | None = None,
   ) -> xarray.Dataset:  # type: ignore
     """Open an Earth Engine ImageCollection as an Xarray Dataset.
 
     Args:
       filename_or_obj: An asset ID for an ImageCollection, or an
         ``ee.ImageCollection`` object.
-      crs: The coordinate reference system (a CRS code or WKT
-        string). This defines the frame of reference to coalesce all variables
-        upon opening.
+      crs: The coordinate reference system (a CRS code or WKT string). This
+        defines the frame of reference to coalesce all variables upon opening.
       crs_transform: Transform matrix describing the grid origin and scale
         relative to the CRS.
       shape_2d: Dimensions of the pixel grid in the form (width, height).
@@ -977,8 +1000,8 @@ class EarthEngineBackendEntrypoint(backends.BackendEntrypoint):
       decode_timedelta (optional): If True, decode variables and coordinates
         with time units in {"days", "hours", "minutes", "seconds",
         "milliseconds", "microseconds"} into timedelta objects. If False, leave
-        them encoded as numbers. If ``None`` (default), assume the same value
-        of ``decode_times``.
+        them encoded as numbers. If ``None`` (default), assume the same value of
+        ``decode_times``.
       use_cftime (optional): Only relevant if encoded dates come from a standard
         calendar (e.g. "gregorian", "proleptic_gregorian", "standard", or not
         specified).  If None (default), attempt to decode times to
@@ -991,12 +1014,12 @@ class EarthEngineBackendEntrypoint(backends.BackendEntrypoint):
       concat_characters (optional): Should character arrays be concatenated to
         strings, for example: ``["h", "e", "l", "l", "o"] -> "hello"``.
       decode_coords (optional): ``bool`` or ``{"coordinates", "all"}``. Controls
-        which variables are set as coordinate variables. Use
-        ``"coordinates"`` (or ``True``) to set variables referenced by the
-        ``'coordinates'`` attribute of datasets or individual variables as
-        coordinate variables. Use ``"all"`` to additionally set variables
-        referenced by ``'grid_mapping'``, ``'bounds'``, and related attributes
-        as coordinate variables.
+        which variables are set as coordinate variables. Use ``"coordinates"``
+        (or ``True``) to set variables referenced by the ``'coordinates'``
+        attribute of datasets or individual variables as coordinate variables.
+        Use ``"all"`` to additionally set variables referenced by
+        ``'grid_mapping'``, ``'bounds'``, and related attributes as coordinate
+        variables.
       primary_dim_name (optional): Override the name of the primary dimension of
         the output Dataset. By default, the name is ``'time'``.
       primary_dim_property (optional): Override the ``ee.Image`` property for
@@ -1023,6 +1046,12 @@ class EarthEngineBackendEntrypoint(backends.BackendEntrypoint):
         makes slicing an ImageCollection across time faster. This optimization
         loads EE images in a slice by ID, so any modifications to images in a
         computed ImageCollection will not be reflected.
+      getinfo_kwargs (optional): Exponential backoff kwargs applied to Earth
+        Engine ``getInfo()`` calls used by Xee metadata workflows. Supported
+        keys include ``'max_retries'`` (maximum retry attempts, default 6) and
+        ``'initial_delay'`` (initial delay in milliseconds before the first
+        retry, default 1000).
+
     Returns:
       An xarray.Dataset that streams in remote data from Earth Engine.
     """
@@ -1054,6 +1083,7 @@ class EarthEngineBackendEntrypoint(backends.BackendEntrypoint):
         executor_kwargs=executor_kwargs,
         getitem_kwargs=getitem_kwargs,
         fast_time_slicing=fast_time_slicing,
+        getinfo_kwargs=getinfo_kwargs,
     )
 
     store_entrypoint = backends_store.StoreBackendEntrypoint()

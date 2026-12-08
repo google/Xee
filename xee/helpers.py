@@ -41,12 +41,15 @@ import affine
 from pyproj import Transformer
 import shapely
 from shapely.ops import transform
+from xee import retries
 
 import ee
 
 TransformType = tuple[float, float, float, float, float, float]
 ShapeType = tuple[int, int]
 ScalingType = tuple[float, float]
+
+GETINFO_KWARGS: dict[str, int] = dict(retries.DEFAULT_GETINFO_KWARGS)
 
 
 class PixelGridParams(TypedDict):
@@ -88,11 +91,11 @@ def set_scale(
   Raises:
     TypeError: If ``scaling`` is not a length-2 tuple.
   """
-  crs_transform = list(crs_transform)
+  crs_transform = list(crs_transform)  # pyrefly: ignore[bad-assignment]
   if isinstance(scaling, tuple) and len(scaling) == 2:
     x_scale, y_scale = scaling
-    crs_transform[0] = x_scale
-    crs_transform[4] = y_scale
+    crs_transform[0] = x_scale  # pyrefly: ignore[unsupported-operation]
+    crs_transform[4] = y_scale  # pyrefly: ignore[unsupported-operation]
   else:
     raise TypeError(f'Expected a tuple of length 2 for scaling, got {scaling}')
   affine_transform = affine.Affine(*crs_transform)
@@ -217,7 +220,7 @@ def fit_geometry(
         math.ceil(y_max / abs(y_scale)) - math.floor(y_min / abs(y_scale))
     )
   else:  # grid_shape is not None
-    x_shape, y_shape = grid_shape
+    x_shape, y_shape = grid_shape  # pyrefly: ignore[not-iterable]
     x_scale = (x_max - x_min) / x_shape
     y_scale = -(y_max - y_min) / y_shape
 
@@ -241,6 +244,7 @@ def fit_geometry(
 
 def extract_grid_params(
     ee_obj: Union[ee.Image, ee.ImageCollection],
+    getinfo_kwargs: dict[str, int] | None = None,
 ) -> PixelGridParams:
   """Return native pixel grid parameters for an EE Image or ImageCollection.
 
@@ -250,6 +254,9 @@ def extract_grid_params(
 
   Args:
     ee_obj: ``ee.Image`` or ``ee.ImageCollection`` instance.
+    getinfo_kwargs: Exponential backoff kwargs used for Earth Engine
+      ``getInfo()`` retries. Supported keys are ``max_retries`` and
+      ``initial_delay`` (milliseconds).
 
   Returns:
     ``PixelGridParams`` mapping the native CRS, transform, and dimensions.
@@ -267,7 +274,13 @@ def extract_grid_params(
         f'Expected ee.Image or ee.ImageCollection, got {type(ee_obj)}'
     )
 
-  first_band_info = img_obj.select(0).getInfo()['bands'][0]
+  resolved_getinfo_kwargs = {**GETINFO_KWARGS, **(getinfo_kwargs or {})}
+  info = retries.robust_call(
+      lambda: img_obj.select(0).getInfo(),
+      catch=ee.ee_exception.EEException,
+      **resolved_getinfo_kwargs,
+  )
+  first_band_info = info['bands'][0]
 
   return dict(
       crs=first_band_info['crs'],

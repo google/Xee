@@ -11,85 +11,324 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-name: Publish to PyPi
+name: Publish to PyPI
 
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g., v0.1.1)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Dry run only (build package, skip uploading to PyPI)'
+        required: false
+        type: boolean
+        default: false
+      confirm:
+        description: 'Type YES to confirm manual publish to PyPI'
+        required: true
+        type: string
+
+concurrency:
+  group: pypi-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
-  build-artifacts:
+  build:
+    name: Build Package
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      pkg_ver: ${{ steps.pkg_version.outputs.pkg_ver }}
+
     steps:
-      - uses: actions/checkout@v6
+      - name: Validate manual confirmation
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "${CONFIRM}" != "YES" ]; then
+            echo "::error::Manual publish requires confirm=YES. Aborting."
+            exit 1
+          fi
+
+      - name: Validate release tag
+        id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "release" ]; then
+            RAW_TAG="${RELEASE_TAG}"
+          else
+            RAW_TAG="${INPUT_TAG}"
+          fi
+          TAG_NAME="${RAW_TAG#refs/tags/}"
+          if [[ ! "${TAG_NAME}" =~ ^v[0-9]+(\.[0-9]+)+([a-zA-Z0-9.\-]*)$ ]]; then
+            echo "::error::Invalid release tag '${RAW_TAG}'. Expected a tag like 'v0.1.1'."
+            exit 1
+          fi
+          echo "tag_name=${TAG_NAME}" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout repository tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag_name }}
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
 
-      - name: Install dependencies
+      - name: Install build tools
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install setuptools setuptools-scm wheel twine check-manifest
+          python -m pip install --upgrade pip build setuptools setuptools-scm
 
-      - name: Build tarball and wheels
+      - name: Build package
         run: |
-          git clean -xdf
-          git restore -SW .
           python -m build --sdist --wheel .
-      - name: Check built artifacts
+
+      - name: Inspect and verify built artifacts
+        id: pkg_version
+        env:
+          TAG_NAME: ${{ steps.tag.outputs.tag_name }}
         run: |
-          python -m twine check dist/*
-          pwd
-      - uses: actions/upload-artifact@v7
+          set -euo pipefail
+          ls -la dist/
+          PKG_VER="$(python - <<'PY'
+          import email, glob, os, re, tarfile, zipfile
+          from packaging.version import Version
+          expected_ver = Version(os.environ["TAG_NAME"])
+          if expected_ver.base_version == "9999":
+            raise SystemExit("Refusing reserved fallback base version 9999")
+          entries = sorted(os.listdir("dist"))
+          whls = sorted(glob.glob("dist/*.whl"))
+          sdists = sorted(glob.glob("dist/*.tar.gz"))
+          if len(whls) != 1 or len(sdists) != 1 or set(entries) != {os.path.basename(whls[0]), os.path.basename(sdists[0])}:
+            raise SystemExit(f"Expected exactly one .whl and one .tar.gz in dist/, got {entries}")
+          seen = set()
+          with zipfile.ZipFile(whls[0]) as zf:
+            meta_names = [n for n in zf.namelist() if n.endswith(".dist-info/METADATA")]
+            if len(meta_names) != 1:
+              raise SystemExit(f"Expected 1 METADATA in wheel, got {meta_names}")
+            msg = email.message_from_bytes(zf.read(meta_names[0]))
+            pkg = re.sub(r"[-_.]+", "-", msg["Name"].strip()).lower()
+            seen.add((pkg, msg["Version"].strip()))
+          with tarfile.open(sdists[0], "r:gz") as tf:
+            pkg_infos = [m for m in tf.getmembers() if m.name.endswith("/PKG-INFO") and m.name.count("/") == 1]
+            if len(pkg_infos) != 1:
+              raise SystemExit(f"Expected 1 PKG-INFO in sdist, got {[m.name for m in pkg_infos]}")
+            fh = tf.extractfile(pkg_infos[0])
+            if fh is None:
+              raise SystemExit("Failed to read PKG-INFO from sdist")
+            msg = email.message_from_bytes(fh.read())
+            pkg = re.sub(r"[-_.]+", "-", msg["Name"].strip()).lower()
+            seen.add((pkg, msg["Version"].strip()))
+          if len(seen) != 1:
+            raise SystemExit(f"Expected identical (package, version) across artifacts, got {seen}")
+          pkg, ver = next(iter(seen))
+          if pkg != "xee":
+            raise SystemExit(f"Unexpected package name: {pkg}")
+          if ver == "9999" or Version(ver).base_version == "9999":
+            raise SystemExit("Built fallback version 9999; release tag metadata missing")
+          if Version(ver) != expected_ver:
+            raise SystemExit(f"Built version {ver!r} does not match tag {os.environ['TAG_NAME']!r}")
+          if not glob.glob(f"dist/xee-{ver}-*.whl") or not glob.glob(f"dist/xee-{ver}.tar.gz"):
+            raise SystemExit(f"Archive filenames do not match xee=={ver}: {entries}")
+          print(ver)
+          PY
+          )"
+          echo "pkg_ver=${PKG_VER}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload built distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: releases
+          name: xee-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Upload to OSS Exit Gate
+    needs: build
+    if: github.event_name == 'release' || !inputs.dry_run
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: xee-dist
           path: dist
 
-  test-built-dist:
-    needs: build-artifacts
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/setup-python@v6
-        name: Install Python
-        with:
-          python-version: '3.13'
-      - uses: actions/download-artifact@v8
-        with:
-          name: releases
-          path: dist
-      - name: List contents of built dist
+      - name: Validate trigger tag and distribution archives
+        id: verified
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          BUILD_PKG_VER: ${{ needs.build.outputs.pkg_ver }}
         run: |
-          ls -ltrh
-          ls -ltrh dist
-      - name: Publish package to TestPyPI
-        if: github.event_name == 'push'
-        uses: pypa/gh-action-pypi-publish@v1.14.0
-        with:
-          user: __token__
-          password: ${{ secrets.TESTPYPI_TOKEN }}
-          repository_url: https://test.pypi.org/legacy/
-          verbose: true
+          set -euo pipefail
+          ls -la dist/
+          PKG_VER="$(python3 - <<'PY'
+          import email, glob, os, re, tarfile, zipfile
+          PEP440_RE = re.compile(
+              r"^\s*v?(?:(?P<epoch>[0-9]+)!)?(?P<release>[0-9]+(?:\.[0-9]+)*)"
+              r"(?P<pre>[-_.]?(?P<pre_l>alpha|a|beta|b|preview|pre|c|rc)[-_.]?(?P<pre_n>[0-9]+)?)?"
+              r"(?P<post>(?:-(?P<post_n1>[0-9]+))|(?:[-_.]?(?P<post_l>post|rev|r)[-_.]?(?P<post_n2>[0-9]+)?))?"
+              r"(?P<dev>[-_.]?(?P<dev_l>dev)[-_.]?(?P<dev_n>[0-9]+)?)?\s*$",
+              re.I,
+          )
+          PRE_MAP = {"alpha": "a", "a": "a", "beta": "b", "b": "b", "c": "rc", "pre": "rc", "preview": "rc", "rc": "rc"}
+          def canon_pep440(raw: str) -> str:
+            m = PEP440_RE.match(raw)
+            if not m:
+              raise SystemExit(f"Non-PEP 440 version/tag {raw!r}")
+            parts = []
+            epoch = int(m.group("epoch") or 0)
+            if epoch:
+              parts.append(f"{epoch}!")
+            parts.append(".".join(str(int(x)) for x in m.group("release").split(".")))
+            if m.group("pre"):
+              parts.append(f"{PRE_MAP[m.group('pre_l').lower()]}{int(m.group('pre_n') or 0)}")
+            if m.group("post"):
+              post_n = m.group("post_n1") if m.group("post_n1") is not None else m.group("post_n2")
+              parts.append(f".post{int(post_n or 0)}")
+            if m.group("dev"):
+              parts.append(f".dev{int(m.group('dev_n') or 0)}")
+            return "".join(parts)
+          raw_tag = os.environ["RELEASE_TAG"] if os.environ["EVENT_NAME"] == "release" else os.environ["INPUT_TAG"]
+          tag_name = raw_tag[len("refs/tags/"):] if raw_tag.startswith("refs/tags/") else raw_tag
+          if not re.match(r"^v[0-9]+(\.[0-9]+)+([a-zA-Z0-9.\-]*)$", tag_name):
+            raise SystemExit(f"Invalid trigger tag {raw_tag!r}")
+          expected_canon = canon_pep440(tag_name)
+          entries = sorted(os.listdir("dist"))
+          whls = sorted(glob.glob("dist/*.whl"))
+          sdists = sorted(glob.glob("dist/*.tar.gz"))
+          if len(whls) != 1 or len(sdists) != 1 or set(entries) != {os.path.basename(whls[0]), os.path.basename(sdists[0])}:
+            raise SystemExit(f"Expected exclusively one .whl and one .tar.gz in dist/, got {entries}")
+          seen = set()
+          with zipfile.ZipFile(whls[0]) as zf:
+            meta_names = [n for n in zf.namelist() if n.endswith(".dist-info/METADATA")]
+            if len(meta_names) != 1:
+              raise SystemExit(f"Expected 1 METADATA in wheel, got {meta_names}")
+            msg = email.message_from_bytes(zf.read(meta_names[0]))
+            pkg = re.sub(r"[-_.]+", "-", msg["Name"].strip()).lower()
+            seen.add((pkg, msg["Version"].strip()))
+          with tarfile.open(sdists[0], "r:gz") as tf:
+            pkg_infos = [m for m in tf.getmembers() if m.name.endswith("/PKG-INFO") and m.name.count("/") == 1]
+            if len(pkg_infos) != 1:
+              raise SystemExit(f"Expected 1 PKG-INFO in sdist, got {[m.name for m in pkg_infos]}")
+            fh = tf.extractfile(pkg_infos[0])
+            if fh is None:
+              raise SystemExit("Failed to read PKG-INFO from sdist")
+            msg = email.message_from_bytes(fh.read())
+            pkg = re.sub(r"[-_.]+", "-", msg["Name"].strip()).lower()
+            seen.add((pkg, msg["Version"].strip()))
+          if len(seen) != 1:
+            raise SystemExit(f"Expected identical (package, version) across dist archives, got {seen}")
+          pkg, ver = next(iter(seen))
+          if pkg != "xee":
+            raise SystemExit(f"Unexpected package name: {pkg}")
+          if ver == "9999" or ver.startswith("9999.") or not re.match(r"^[0-9]+(\.[0-9]+)+([a-zA-Z0-9.]*)?$", ver):
+            raise SystemExit(f"Invalid package version {ver!r}")
+          if ver != os.environ["BUILD_PKG_VER"]:
+            raise SystemExit(f"Archive version {ver!r} mismatches build output {os.environ['BUILD_PKG_VER']!r}")
+          if canon_pep440(ver) != expected_canon:
+            raise SystemExit(f"Archive version {ver!r} does not match trigger tag {tag_name!r}")
+          if os.path.basename(sdists[0]) != f"xee-{ver}.tar.gz" or not re.match(rf"^xee-{re.escape(ver)}-.+\.whl$", os.path.basename(whls[0])):
+            raise SystemExit(f"Unexpected archive filenames for xee=={ver}: {entries}")
+          print(ver)
+          PY
+          )"
+          echo "pkg_ver=${PKG_VER}" >> "${GITHUB_OUTPUT}"
 
-      - name: Check uploaded package
-        if: github.event_name == 'push'
+      - name: Authenticate to OSS Exit Gate
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: 'projects/305452601764/locations/global/workloadIdentityPools/builders/providers/github'
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Mint Artifact Registry access token
+        id: ar_token
         run: |
-          sleep 3
-          python -m pip install --upgrade pip
-          python -m pip install --extra-index-url https://test.pypi.org/simple --upgrade xee
-          python -c "import xee; print(xee.__version__)"
-  upload-to-pypi:
-    needs: test-built-dist
-    if: github.event_name == 'release'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v7
+          set -euo pipefail
+          TOKEN="$(gcloud auth print-access-token)"
+          if [ -z "${TOKEN}" ]; then
+            echo "::error::Failed to obtain Artifact Registry access token."
+            exit 1
+          fi
+          echo "::add-mask::${TOKEN}"
+          echo "token=${TOKEN}" >> "${GITHUB_OUTPUT}"
+
+      - name: Clean up previous staging attempt for this version
+        env:
+          PKG_VER: ${{ steps.verified.outputs.pkg_ver }}
+        run: |
+          set -euo pipefail
+          if ERR_MSG="$(gcloud artifacts versions describe "${PKG_VER}" \
+            --package=xee \
+            --project=oss-exit-gate-prod \
+            --location=us \
+            --repository=xee--pypi \
+            --format='value(name)' 2>&1)"; then
+            echo "Deleting prior staged attempt for xee==${PKG_VER}"
+            gcloud artifacts versions delete "${PKG_VER}" \
+              --package=xee \
+              --project=oss-exit-gate-prod \
+              --location=us \
+              --repository=xee--pypi \
+              --quiet
+          elif ! echo "${ERR_MSG}" | grep -qiE '(NOT_FOUND|not found|404)'; then
+            echo "::error::Failed to query Artifact Registry for xee==${PKG_VER}: ${ERR_MSG}"
+            exit 1
+          fi
+
+      - name: Stage package in OSS Exit Gate Artifact Registry
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          name: releases
-          path: dist
-      - name: Publish package to PyPI
-        uses: pypa/gh-action-pypi-publish@v1.14.0
-        with:
-          user: __token__
-          password: ${{ secrets.PYPI_TOKEN }}
-          verbose: true
+          repository-url: https://us-python.pkg.dev/oss-exit-gate-prod/xee--pypi/
+          user: oauth2accesstoken
+          password: ${{ steps.ar_token.outputs.token }}
+          attestations: false
+
+      - name: Trigger OSS Exit Gate release
+        env:
+          PKG_VER: ${{ steps.verified.outputs.pkg_ver }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          jq -n --arg ver "${PKG_VER}" '{
+            publish_all: false,
+            publishing_groups: [
+              {
+                packages: [
+                  {
+                    name: "xee",
+                    version: $ver
+                  }
+                ]
+              }
+            ]
+          }' > "${RUNNER_TEMP}/manifest.json"
+          gcloud storage cp "${RUNNER_TEMP}/manifest.json" \
+            "gs://oss-exit-gate-prod-projects-bucket/xee/pypi/manifests/manifest-${PKG_VER}-${RUN_ID}-${RUN_ATTEMPT}.json"
+          rm -f "${RUNNER_TEMP}/manifest.json"
