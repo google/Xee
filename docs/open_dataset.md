@@ -152,18 +152,25 @@ you may see in user docs and backend API docs.
 - Keyword arguments forwarded to `ee.Initialize(...)` during optional worker
   auto-initialization.
 - Useful in distributed settings where workers need credentials/project config.
+- Also accepts `credentials_function`, a zero-argument callable returning
+  credentials lazily on workers (cannot be combined with `credentials`). See
+  "Using Xee with Dask" in the [User Guide](guide.md).
 
 ### `ee_init_if_necessary` (`bool`)
 
 - Default: `False`.
 - Whether Xee should attempt EE initialization on demand (commonly for remote
-  workers).
+  workers). See "Using Xee with Dask" in the [User Guide](guide.md) for
+  trade-offs versus `WorkerPlugin`.
 - Keep `False` for standard local workflows where EE is already initialized.
 
 ### `executor_kwargs` (`dict[str, Any] | None`)
 
 - Default: `None` (internally treated as `{}`).
-- Thread pool settings for parallel pixel retrieval.
+- Thread pool settings for parallel pixel retrieval (for example,
+  `{'max_workers': 2}`).
+- With Dask, concurrent pixel requests scale with active Dask worker threads
+  multiplied by `ThreadPoolExecutor` `max_workers`.
 - Advanced tuning: increasing worker count may improve throughput or trigger
   more rate/quota pressure depending on workload.
 

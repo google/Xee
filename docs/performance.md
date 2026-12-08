@@ -23,10 +23,16 @@ Earth Engine imposes [QPS limits](https://developers.google.com/earth-engine/gui
 
 Recommendations:
 
-1. Start with modest parallelism (e.g., `DASK_NUM_WORKERS=4`).
+1. Start with modest parallelism (e.g., `Client(n_workers=4)`).
 2. Coarsen grid (larger pixels) or reduce AOI when prototyping.
 3. Consolidate operations server-side (EE `.map`, `.select`, band math) before opening in Xee.
 4. Cache intermediate results in memory rather than re-opening repeatedly.
+
+When a Dask chunk spans multiple `io_chunks`, each Dask task uses an internal
+`ThreadPoolExecutor` for pixel requests, so concurrent `computePixels` calls
+scale with active Dask worker threads multiplied by `ThreadPoolExecutor`
+`max_workers`. Bound per-task threads with `executor_kwargs={'max_workers': N}`
+if you see 429 bursts.
 
 ## Retry Tuning
 
@@ -85,7 +91,8 @@ Lazy arrays only materialize when you perform computations. Use Xarray operation
 ## Troubleshooting Slowdowns
 
 1. Inspect task graph size: `ds['var'].data.__dask_graph__()` (diagnostic only).
-2. Initialize EE once per worker instead of on every task (see "Using Xee with Dask" in the [User Guide](guide.md)).
+2. Initialize EE once per worker instead of on every task (see "Using Xee with
+   Dask" in the [User Guide](guide.md)).
 3. Reduce concurrency; watch for fewer 429 responses.
 4. Narrow AOI or temporal range.
 
