@@ -5,7 +5,6 @@ from unittest import mock
 from absl.testing import absltest
 from absl.testing import parameterized
 import affine
-import ee
 import numpy as np
 import shapely
 import xee
@@ -491,7 +490,7 @@ class GridHelpersTest(absltest.TestCase):
   def test_fit_geometry_accepts_ee_geometry(self, mock_robust_call):
     """Test that an ee.Geometry is auto-converted via getInfo() with retries."""
     mock_robust_call.side_effect = lambda fn, **kwargs: fn()
-    ee_geometry = mock.MagicMock(spec=ee.Geometry)
+    ee_geometry = mock.MagicMock(spec=helpers.ee.Geometry)
     ee_geometry.getInfo.return_value = {
         'type': 'Polygon',
         'coordinates': [[[10.1, 10.1], [10.1, 10.9], [11.9, 10.1]]],
@@ -505,7 +504,7 @@ class GridHelpersTest(absltest.TestCase):
     )
 
     kwargs = mock_robust_call.call_args.kwargs
-    self.assertEqual(kwargs['catch'], ee.ee_exception.EEException)
+    self.assertEqual(kwargs['catch'], helpers.ee.ee_exception.EEException)
     self.assertEqual(kwargs['max_retries'], 4)
     self.assertEqual(kwargs['initial_delay'], 200)
     self.assertEqual(
@@ -515,7 +514,7 @@ class GridHelpersTest(absltest.TestCase):
 
   def test_fit_geometry_ee_geometry_matching_default_crs(self):
     """Test that EPSG:4326 GeoJSON CRS works with default geometry_crs."""
-    ee_geometry = mock.MagicMock(spec=ee.Geometry)
+    ee_geometry = mock.MagicMock(spec=helpers.ee.Geometry)
     ee_geometry.getInfo.return_value = {
         'type': 'Polygon',
         'coordinates': [[[10.1, 10.1], [10.1, 10.9], [11.9, 10.1]]],
@@ -532,7 +531,7 @@ class GridHelpersTest(absltest.TestCase):
 
   def test_fit_geometry_ee_geometry_crs_mismatch_raises(self):
     """Test that mismatched ee.Geometry CRS raises ValueError."""
-    ee_geometry = mock.MagicMock(spec=ee.Geometry)
+    ee_geometry = mock.MagicMock(spec=helpers.ee.Geometry)
     ee_geometry.getInfo.return_value = {
         'type': 'Polygon',
         'coordinates': [
@@ -550,7 +549,7 @@ class GridHelpersTest(absltest.TestCase):
 
   def test_fit_geometry_ee_geometry_matching_non_default_crs(self):
     """Test that matching non-default geometry_crs succeeds."""
-    ee_geometry = mock.MagicMock(spec=ee.Geometry)
+    ee_geometry = mock.MagicMock(spec=helpers.ee.Geometry)
     ee_geometry.getInfo.return_value = {
         'type': 'Polygon',
         'coordinates': [
@@ -571,7 +570,7 @@ class GridHelpersTest(absltest.TestCase):
   def test_fit_geometry_ee_geometry_invalid_payload_raises(self):
     """Test that an ee.Geometry with an invalid payload raises TypeError."""
 
-    ee_geometry = mock.MagicMock(spec=ee.Geometry)
+    ee_geometry = mock.MagicMock(spec=helpers.ee.Geometry)
     ee_geometry.getInfo.return_value = {'type': 'not a geojson geometry'}
 
     with self.assertRaisesRegex(
@@ -585,7 +584,7 @@ class GridHelpersTest(absltest.TestCase):
 
   def test_fit_geometry_ee_geometry_none_payload_raises(self):
     """Test that a None getInfo() payload raises TypeError."""
-    ee_geometry = mock.MagicMock(spec=ee.Geometry)
+    ee_geometry = mock.MagicMock(spec=helpers.ee.Geometry)
     ee_geometry.getInfo.return_value = None
 
     with self.assertRaisesRegex(TypeError, r'GeoJSON dict'):
@@ -597,7 +596,7 @@ class GridHelpersTest(absltest.TestCase):
 
   def test_fit_geometry_ee_geometry_empty_raises(self):
     """Test that an empty ee.Geometry raises ValueError."""
-    ee_geometry = mock.MagicMock(spec=ee.Geometry)
+    ee_geometry = mock.MagicMock(spec=helpers.ee.Geometry)
     ee_geometry.getInfo.return_value = {'type': 'Polygon', 'coordinates': []}
 
     with self.assertRaisesRegex(ValueError, r'empty'):
