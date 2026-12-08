@@ -60,9 +60,13 @@ To align with CF conventions (`[time, y, x]`) and reduce the need for transposes
 Your AOI may fall outside the dataset extent or the CRS mismatch caused an unexpected reprojection. Try matching source grid first to confirm availability.
 
 ## Do I need shapely geometries?
-`fit_geometry` accepts **shapely geometries** or **ee.Geometry** only. Shapely is convenient for client-side reprojection and area reasoning. If you have an `ee.Geometry`, it is auto-converted for you via `shapely.geometry.shape(ee_geom.getInfo())`.
+`fit_geometry` accepts **shapely geometries** or **ee.Geometry** only. Shapely
+is convenient for client-side reprojection and area reasoning. If you have an
+`ee.Geometry`, it is auto-converted via `getInfo()` (with `geometry_crs`
+defaulting to `'EPSG:4326'`).
 
-If you have an `ee.Feature` or other `ee.ComputedObject`, call `.geometry()` first:
+If you have an `ee.Feature` or other `ee.ComputedObject`, call `.geometry()`
+first:
 ```python
 # Correct
 fit_geometry(geometry=ee_feature.geometry(), ...)

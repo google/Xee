@@ -59,7 +59,11 @@ ds = xr.open_dataset('ee://ECMWF/ERA5_LAND/MONTHLY_AGGR', engine='ee', **grid_pa
 
 ## Using an Earth Engine Geometry as the AOI
 
-`fit_geometry` accepts `ee.Geometry` directly and auto-converts it to shapely via `shapely.geometry.shape(geometry.getInfo())`.
+`fit_geometry` accepts `ee.Geometry` directly and auto-converts it to shapely
+via `getInfo()` (with retries configurable via `getinfo_kwargs`). Coordinates
+are treated as planar edges in `geometry_crs`, which defaults to `'EPSG:4326'`;
+if an `ee.Geometry` uses another CRS, pass matching `geometry_crs` or call
+`.transform(...)` first.
 
 ```python
 import ee
@@ -73,10 +77,13 @@ grid_params = helpers.fit_geometry(
     grid_shape=(256, 256),
 )
 
-ds = xr.open_dataset('ee://ECMWF/ERA5_LAND/MONTHLY_AGGR', engine='ee', **grid_params)
+ds = xr.open_dataset(
+    'ee://ECMWF/ERA5_LAND/MONTHLY_AGGR', engine='ee', **grid_params
+)
 ```
 
-**Important:** If you have an `ee.Feature` or other `ee.ComputedObject`, extract the geometry first:
+**Important:** If you have an `ee.Feature` or other `ee.ComputedObject`,
+extract the geometry first:
 
 ```python
 aoi_feature = ee.Feature(...)
@@ -91,7 +98,8 @@ grid_params = helpers.fit_geometry(
 grid_params = helpers.fit_geometry(geometry=aoi_feature, ...)
 ```
 
-If you prefer to convert to shapely explicitly or need the shapely geometry elsewhere:
+If you prefer to convert to shapely explicitly or need the shapely geometry
+elsewhere:
 
 ```python
 import shapely
@@ -104,7 +112,9 @@ grid_params = helpers.fit_geometry(
 )
 ```
 
-Non-geometry inputs (or geometries that can't be converted) raise a `TypeError` that includes the above conversion snippet.
+Unsupported inputs (or geometries whose GeoJSON cannot be converted) raise a
+`TypeError`. Empty geometries or CRS mismatches with `geometry_crs` raise a
+`ValueError`.
 
 ## Custom Region at Source Resolution
 
