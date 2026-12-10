@@ -35,9 +35,11 @@ UTM) this is meters.
 """
 
 import math
-from typing import TypedDict, Union, cast
+from typing import Any, TypedDict, Union, cast
 
 import affine
+from pyproj import CRS
+from pyproj import exceptions as pyproj_exceptions
 from pyproj import Transformer
 import shapely
 from shapely.ops import transform
@@ -102,8 +104,104 @@ def set_scale(
   return list(affine_transform)[:6]
 
 
+def _check_geojson_crs(geojson: dict[str, Any], geometry_crs: str) -> None:
+  """Raise ValueError if a GeoJSON CRS disagrees with geometry_crs."""
+  crs_info = geojson.get('crs')
+  if not isinstance(crs_info, dict):
+    return
+  props = crs_info.get('properties')
+  if not isinstance(props, dict):
+    return
+  crs_name = props.get('name')
+  if not isinstance(crs_name, str) or not crs_name:
+    return
+  try:
+    geojson_crs = CRS.from_user_input(crs_name)
+    expected_crs = CRS.from_user_input(geometry_crs)
+  except pyproj_exceptions.CRSError:
+    return
+  if geojson_crs != expected_crs:
+    raise ValueError(
+        f'ee.Geometry CRS {crs_name!r} does not match geometry_crs '
+        f'{geometry_crs!r}. Pass geometry_crs={crs_name!r} or call '
+        f'geometry.transform({geometry_crs!r}).'
+    )
+
+
+def _coerce_to_shapely_geometry(
+    geometry: Union[shapely.geometry.base.BaseGeometry, ee.Geometry],
+    *,
+    geometry_crs: str = 'EPSG:4326',
+    getinfo_kwargs: dict[str, int] | None = None,
+) -> shapely.geometry.base.BaseGeometry:
+  """Normalize a supported geometry input to a shapely geometry.
+
+  Shapely geometries are returned unchanged. ``ee.Geometry`` inputs are fetched
+  via ``getInfo()`` with retries and converted to shapely. Any other input
+  raises a ``TypeError`` naming the expected types and guidance.
+
+  Args:
+    geometry: A shapely geometry or an ``ee.Geometry`` instance.
+    geometry_crs: Expected CRS for ``geometry`` (used to catch mismatches when
+      an ``ee.Geometry`` GeoJSON payload declares a ``crs``).
+    getinfo_kwargs: Optional retry overrides forwarded to
+      ``retries.robust_call`` when fetching ``ee.Geometry.getInfo()``.
+
+  Returns:
+    An equivalent shapely geometry.
+
+  Raises:
+    TypeError: If ``geometry`` is neither a shapely geometry nor an
+      ``ee.Geometry``, or if the returned GeoJSON cannot be converted.
+    ValueError: If the ``ee.Geometry`` is empty or its CRS does not match
+      ``geometry_crs``.
+  """
+  if isinstance(geometry, shapely.geometry.base.BaseGeometry):
+    return geometry
+
+  if isinstance(geometry, ee.Geometry):
+    resolved_getinfo_kwargs = {**GETINFO_KWARGS, **(getinfo_kwargs or {})}
+    # NOTE: ``getInfo`` runs outside the try block so that genuine EE
+    #       runtime errors propagate unchanged.
+    geojson = retries.robust_call(
+        geometry.getInfo,
+        catch=ee.ee_exception.EEException,
+        **resolved_getinfo_kwargs,
+    )
+    if not isinstance(geojson, dict):
+      raise TypeError(
+          'Expected ee.Geometry.getInfo() to return a GeoJSON dict, got '
+          f'{type(geojson).__name__!r}.'
+      )
+    _check_geojson_crs(geojson, geometry_crs)
+
+    try:
+      shapely_geom = shapely.geometry.shape(geojson)
+    except (
+        AttributeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        shapely.errors.GeometryTypeError,
+    ) as e:
+      raise TypeError(
+          'Could not convert ee.Geometry GeoJSON '
+          f"(type={geojson.get('type')!r}) to a shapely geometry: {e}"
+      ) from e
+
+    if shapely_geom.is_empty:
+      raise ValueError('ee.Geometry is empty and cannot be used to fit a grid.')
+    return shapely_geom
+
+  raise TypeError(
+      'fit_geometry expected a shapely geometry or ee.Geometry, but got '
+      f'{type(geometry).__name__!r}. If using an ee.Feature, pass '
+      'ee_feature.geometry(); otherwise convert to shapely explicitly.'
+  )
+
+
 def fit_geometry(
-    geometry: shapely.geometry.base.BaseGeometry,
+    geometry: Union[shapely.geometry.base.BaseGeometry, ee.Geometry],
     # All following parameters are keyword-only.
     *,
     geometry_crs: str = 'EPSG:4326',
@@ -112,6 +210,7 @@ def fit_geometry(
     grid_scale: ScalingType | None = None,
     grid_scale_digits: int | None = None,
     grid_shape: ShapeType | None = None,
+    getinfo_kwargs: dict[str, int] | None = None,
 ) -> PixelGridParams:
   """Derive grid parameters that *cover* a geometry.
 
@@ -121,9 +220,13 @@ def fit_geometry(
   provided the scale is inferred uniformly over the geometry's bounding box.
 
   Args:
-    geometry: Shapely geometry defining the area of interest (in
-      ``geometry_crs`` units).
-    geometry_crs: CRS of the input geometry (default WGS84).
+    geometry: Shapely geometry or ``ee.Geometry`` defining the area of interest
+      (in ``geometry_crs`` units). An ``ee.Geometry`` is fetched via
+      ``getInfo()`` and converted automatically; edges are treated as planar in
+      ``geometry_crs``.
+    geometry_crs: CRS of the input geometry (default ``'EPSG:4326'``). If an
+      ``ee.Geometry`` declares a different CRS, pass matching ``geometry_crs``
+      or call ``geometry.transform(...)`` first.
     buffer: Optional positive distance in CRS units to expand the geometry.
     grid_crs: Target CRS for the output grid.
     grid_scale: Optional ``(x_scale, y_scale)`` in ``grid_crs`` units. ``y`` may
@@ -131,19 +234,29 @@ def fit_geometry(
     grid_scale_digits: If provided with ``grid_shape`` workflow, round inferred
       scales to this number of decimal places.
     grid_shape: Optional ``(width, height)`` pixel count.
+    getinfo_kwargs: Exponential backoff kwargs used for Earth Engine
+      ``getInfo()`` retries when ``geometry`` is an ``ee.Geometry``. Supported
+      keys are ``max_retries`` and ``initial_delay`` (milliseconds).
 
   Returns:
     ``PixelGridParams`` dictionary usable with ``xarray.open_dataset``.
 
   Raises:
-    ValueError: If both or neither of ``grid_scale`` / ``grid_shape`` provided.
-    TypeError: If ``grid_scale`` is malformed.
+    ValueError: If both or neither of ``grid_scale`` / ``grid_shape`` provided,
+      or if an ``ee.Geometry`` is empty or mismatches ``geometry_crs``.
+    TypeError: If ``grid_scale`` is malformed or ``geometry`` is unsupported.
   """
 
   if (grid_scale is None) == (grid_shape is None):
     raise ValueError(
         "Exactly one of 'grid_scale' or 'grid_shape' must be specified."
     )
+
+  geometry = _coerce_to_shapely_geometry(
+      geometry,
+      geometry_crs=geometry_crs,
+      getinfo_kwargs=getinfo_kwargs,
+  )
 
   transformer = Transformer.from_crs(
       crs_from=geometry_crs, crs_to=grid_crs, always_xy=True

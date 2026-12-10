@@ -487,6 +487,137 @@ class GridHelpersTest(absltest.TestCase):
     self.assertAlmostEqual(grid_dict['crs_transform'][4], -0.1)
 
   @mock.patch.object(retries, 'robust_call', autospec=True)
+  def test_fit_geometry_accepts_ee_geometry(self, mock_robust_call):
+    """Test that an ee.Geometry is auto-converted via getInfo() with retries."""
+    mock_robust_call.side_effect = lambda fn, **kwargs: fn()
+    ee_geometry = mock.MagicMock(spec=helpers.ee.Geometry)
+    ee_geometry.getInfo.return_value = {
+        'type': 'Polygon',
+        'coordinates': [[[10.1, 10.1], [10.1, 10.9], [11.9, 10.1]]],
+    }
+
+    grid_dict = helpers.fit_geometry(
+        geometry=ee_geometry,
+        grid_crs='EPSG:4326',
+        grid_scale=(0.5, -0.5),
+        getinfo_kwargs={'max_retries': 4, 'initial_delay': 200},
+    )
+
+    kwargs = mock_robust_call.call_args.kwargs
+    self.assertEqual(kwargs['catch'], helpers.ee.ee_exception.EEException)
+    self.assertEqual(kwargs['max_retries'], 4)
+    self.assertEqual(kwargs['initial_delay'], 200)
+    self.assertEqual(
+        grid_dict['crs_transform'], (0.5, 0.0, 10.0, 0.0, -0.5, 11.0)
+    )
+    self.assertEqual(grid_dict['shape_2d'], (4, 2))
+
+  def test_fit_geometry_ee_geometry_matching_default_crs(self):
+    """Test that EPSG:4326 GeoJSON CRS works with default geometry_crs."""
+    ee_geometry = mock.MagicMock(spec=helpers.ee.Geometry)
+    ee_geometry.getInfo.return_value = {
+        'type': 'Polygon',
+        'coordinates': [[[10.1, 10.1], [10.1, 10.9], [11.9, 10.1]]],
+        'crs': {'type': 'name', 'properties': {'name': 'EPSG:4326'}},
+    }
+
+    grid_dict = helpers.fit_geometry(
+        geometry=ee_geometry,
+        grid_crs='EPSG:4326',
+        grid_scale=(0.5, -0.5),
+    )
+
+    self.assertEqual(grid_dict['shape_2d'], (4, 2))
+
+  def test_fit_geometry_ee_geometry_crs_mismatch_raises(self):
+    """Test that mismatched ee.Geometry CRS raises ValueError."""
+    ee_geometry = mock.MagicMock(spec=helpers.ee.Geometry)
+    ee_geometry.getInfo.return_value = {
+        'type': 'Polygon',
+        'coordinates': [
+            [[551000, 4179000], [551000, 4180000], [552000, 4179000]]
+        ],
+        'crs': {'type': 'name', 'properties': {'name': 'EPSG:32610'}},
+    }
+
+    with self.assertRaisesRegex(ValueError, r'EPSG:32610.*geometry_crs'):
+      helpers.fit_geometry(
+          geometry=ee_geometry,
+          grid_crs='EPSG:4326',
+          grid_scale=(0.01, -0.01),
+      )
+
+  def test_fit_geometry_ee_geometry_matching_non_default_crs(self):
+    """Test that matching non-default geometry_crs succeeds."""
+    ee_geometry = mock.MagicMock(spec=helpers.ee.Geometry)
+    ee_geometry.getInfo.return_value = {
+        'type': 'Polygon',
+        'coordinates': [
+            [[551000, 4179000], [551000, 4180000], [552000, 4179000]]
+        ],
+        'crs': {'type': 'name', 'properties': {'name': 'EPSG:32610'}},
+    }
+
+    grid_dict = helpers.fit_geometry(
+        geometry=ee_geometry,
+        geometry_crs='EPSG:32610',
+        grid_crs='EPSG:4326',
+        grid_scale=(0.01, -0.01),
+    )
+
+    self.assertEqual(grid_dict['shape_2d'], (3, 2))
+
+  def test_fit_geometry_ee_geometry_invalid_payload_raises(self):
+    """Test that an ee.Geometry with an invalid payload raises TypeError."""
+
+    ee_geometry = mock.MagicMock(spec=helpers.ee.Geometry)
+    ee_geometry.getInfo.return_value = {'type': 'not a geojson geometry'}
+
+    with self.assertRaisesRegex(
+        TypeError, r'Could not convert ee\.Geometry GeoJSON'
+    ):
+      helpers.fit_geometry(
+          geometry=ee_geometry,
+          grid_crs='EPSG:4326',
+          grid_scale=(0.5, -0.5),
+      )
+
+  def test_fit_geometry_ee_geometry_none_payload_raises(self):
+    """Test that a None getInfo() payload raises TypeError."""
+    ee_geometry = mock.MagicMock(spec=helpers.ee.Geometry)
+    ee_geometry.getInfo.return_value = None
+
+    with self.assertRaisesRegex(TypeError, r'GeoJSON dict'):
+      helpers.fit_geometry(
+          geometry=ee_geometry,
+          grid_crs='EPSG:4326',
+          grid_scale=(0.5, -0.5),
+      )
+
+  def test_fit_geometry_ee_geometry_empty_raises(self):
+    """Test that an empty ee.Geometry raises ValueError."""
+    ee_geometry = mock.MagicMock(spec=helpers.ee.Geometry)
+    ee_geometry.getInfo.return_value = {'type': 'Polygon', 'coordinates': []}
+
+    with self.assertRaisesRegex(ValueError, r'empty'):
+      helpers.fit_geometry(
+          geometry=ee_geometry,
+          grid_crs='EPSG:4326',
+          grid_scale=(0.5, -0.5),
+      )
+
+  def test_fit_geometry_unsupported_type_raises(self):
+    """Test that an unrelated input raises a TypeError with guidance."""
+    with self.assertRaisesRegex(
+        TypeError, r'shapely geometry or ee\.Geometry.*ee_feature\.geometry\(\)'
+    ):
+      helpers.fit_geometry(
+          geometry=42,
+          grid_crs='EPSG:4326',
+          grid_scale=(0.5, -0.5),
+      )
+
+  @mock.patch.object(retries, 'robust_call', autospec=True)
   def test_geometry_to_bounds_uses_retry_settings(self, mock_robust_call):
     mock_robust_call.side_effect = lambda fn, **kwargs: fn()
     geom = mock.MagicMock()
