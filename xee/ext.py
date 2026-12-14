@@ -295,14 +295,12 @@ class EarthEngineStore(common.AbstractDataStore):
     self.scale_x, self.scale_y = crs_transform[0], crs_transform[4]
     self.scale = np.sqrt(np.abs(self.affine_transform.determinant))
 
-    max_dtype = self._max_itemsize()
-
     # TODO(b/291851322): Consider support for laziness when chunks=None.
-    # By default, automatically optimize io_chunks.
-    self.chunks = self._auto_chunks(max_dtype, request_byte_limit)
-    if chunks == -1:
+    if chunks is None or chunks == 'auto':
+      self.chunks = self._auto_chunks(self._max_itemsize(), request_byte_limit)
+    elif chunks == -1:
       self.chunks = -1
-    elif chunks is not None and chunks != 'auto':
+    else:
       self.chunks = self._assign_index_chunks(chunks)  # pyrefly: ignore[bad-argument-type]
 
     self.preferred_chunks = self._assign_preferred_chunks()
@@ -378,20 +376,28 @@ class EarthEngineStore(common.AbstractDataStore):
     #   request_byte_limit = 2 ** 20 * 48  # = 48 MBs
     #   dtype_bytes = 8
 
-    log_total = np.log2(request_byte_limit)  # e.g.=25.58...
     # Add one for the mask byte (Earth Engine bytes-per-pixel accounting).
-    log_dtype = np.log2(dtype_bytes + 1)  # e.g.=3.16...
+    pixel_bytes = dtype_bytes + 1
+    if request_byte_limit < pixel_bytes:
+      raise ValueError(
+          f'request_byte_limit must be at least {pixel_bytes} bytes to fit'
+          ' one pixel and its mask.'
+      )
+
+    log_total = np.log2(request_byte_limit)  # e.g.=25.58...
+    log_dtype = np.log2(pixel_bytes)  # e.g.=3.16...
     log_limit = 10 * (log_total // 10)  # e.g.=20
     log_index = log_total - log_limit  # e.g.=5.58...
 
     # Motivation: How do we divide a number N into the closest sum of two ints?
-    d = (log_limit - np.ceil(log_dtype)) / 2  # e.g.=16/2=8.0
+    d = max(0, log_limit - np.ceil(log_dtype)) / 2  # e.g.=16/2=8.0
     wd, ht = np.ceil(d), np.floor(d)  # e.g. wd=8, ht=8
 
-    # Put back to byte space, then round to the nearst integer number of bytes.
-    index = int(np.rint(2**log_index))  # e.g.=48
     width = int(np.rint(2**wd))  # e.g.=256
     height = int(np.rint(2**ht))  # e.g.=256
+    # Rounding the image count up can exceed a custom byte limit.
+    max_images = request_byte_limit // (width * height * pixel_bytes)
+    index = int(min(np.rint(2**log_index), max_images))  # e.g.=48
 
     return {'index': index, 'width': width, 'height': height}
 
