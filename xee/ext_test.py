@@ -57,6 +57,16 @@ class EEStoreStandardDatatypesTest(parameterized.TestCase):
 
 class EEStoreTest(parameterized.TestCase):
 
+  @parameterized.parameters((1, 50_000_000), (4, 512), (4, 5))
+  def test_auto_chunks_respects_custom_limit(self, dtype_bytes, limit):
+    chunks = xee.EarthEngineStore._auto_chunks(dtype_bytes, limit)
+    self.assertGreater(min(chunks.values()), 0)
+    ext._check_request_limit(chunks, dtype_bytes, limit)
+
+  def test_auto_chunks_rejects_limit_smaller_than_one_pixel(self):
+    with self.assertRaisesRegex(ValueError, 'request_byte_limit'):
+      xee.EarthEngineStore._auto_chunks(dtype_bytes=4, request_byte_limit=4)
+
   def test_auto_chunks__handles_range_of_dtype_sizes(self):
     dt = 0
     try:
