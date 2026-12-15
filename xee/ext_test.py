@@ -547,6 +547,24 @@ class GridHelpersTest(absltest.TestCase):
           grid_scale=(0.01, -0.01),
       )
 
+  def test_fit_geometry_ee_geometry_unrecognized_crs_mismatch_raises(self):
+    """Test CRSError fallback raises ValueError on mismatched CRS strings."""
+    ee_geometry = mock.MagicMock(spec=helpers.ee.Geometry)
+    ee_geometry.getInfo.return_value = {
+        'type': 'Polygon',
+        'coordinates': [
+            [[551000, 4179000], [551000, 4180000], [552000, 4179000]]
+        ],
+        'crs': {'type': 'name', 'properties': {'name': 'SR-ORG:6974'}},
+    }
+
+    with self.assertRaisesRegex(ValueError, r'SR-ORG:6974.*geometry_crs'):
+      helpers.fit_geometry(
+          geometry=ee_geometry,
+          grid_crs='EPSG:4326',
+          grid_scale=(0.01, -0.01),
+      )
+
   def test_fit_geometry_ee_geometry_matching_non_default_crs(self):
     """Test that matching non-default geometry_crs succeeds."""
     ee_geometry = mock.MagicMock(spec=helpers.ee.Geometry)

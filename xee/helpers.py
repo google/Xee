@@ -113,14 +113,15 @@ def _check_geojson_crs(geojson: dict[str, Any], geometry_crs: str) -> None:
   if not isinstance(props, dict):
     return
   crs_name = props.get('name')
-  if not isinstance(crs_name, str) or not crs_name:
+  if not isinstance(crs_name, str) or not crs_name.strip():
     return
   try:
-    geojson_crs = CRS.from_user_input(crs_name)
-    expected_crs = CRS.from_user_input(geometry_crs)
+    mismatch = CRS.from_user_input(crs_name) != CRS.from_user_input(
+        geometry_crs
+    )
   except pyproj_exceptions.CRSError:
-    return
-  if geojson_crs != expected_crs:
+    mismatch = crs_name.strip().casefold() != geometry_crs.strip().casefold()
+  if mismatch:
     raise ValueError(
         f'ee.Geometry CRS {crs_name!r} does not match geometry_crs '
         f'{geometry_crs!r}. Pass geometry_crs={crs_name!r} or call '
