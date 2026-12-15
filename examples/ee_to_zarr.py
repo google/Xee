@@ -21,7 +21,6 @@ from absl import flags
 import apache_beam as beam
 import xarray as xr
 import xarray_beam as xbeam
-import xee
 from xee import helpers
 import shapely
 
@@ -47,10 +46,9 @@ _TARGET_CHUNKS = flags.DEFINE_string(
     'target_chunks',
     '',
     help=(
-        'chunks on the input Zarr dataset to change on the outputs, in the '
-        'form of a comma separated dimension=size pairs, e.g., '
-        "--target_chunks='x=10,y=10'. Omitted dimensions are not changed and a "
-        'chunksize of -1 indicates not to chunk a dimension.'
+        'Output chunk sizes as comma-separated dimension=size pairs, e.g. '
+        '--target_chunks=time=6. Omitted dimensions retain their input chunk '
+        'sizes. Use -1 for a single chunk along a dimension.'
     ),
 )
 _OUTPUT = flags.DEFINE_string('output', '', help='The output zarr path.')
@@ -60,6 +58,8 @@ _RUNNER = flags.DEFINE_string('runner', None, help='beam.runners.Runner')
 # Borrowed from the xbeam examples:
 # https://github.com/google/xarray-beam/blob/4f4fcb965a65b5d577601af311d0e0142ee38076/examples/xbeam_rechunk.py#L41
 def _parse_chunks_str(chunks_str: str) -> dict[str, int]:
+  if not chunks_str:
+    return {}
   chunks = {}
   parts = chunks_str.split(',')
   for part in parts:
@@ -75,7 +75,8 @@ def main(argv: list[str]) -> None:
   source_chunks = {'time': 24}
   target_chunks = dict(source_chunks, **_parse_chunks_str(_TARGET_CHUNKS.value))
 
-  ee.Initialize(opt_url='https://earthengine-highvolume.googleapis.com')
+  ee_init_kwargs = {'opt_url': 'https://earthengine-highvolume.googleapis.com'}
+  ee.Initialize(**ee_init_kwargs)
 
   # Define grid parameters
   # Create a global geometry (-180 to 180 longitude, -90 to 90 latitude)
@@ -92,22 +93,17 @@ def main(argv: list[str]) -> None:
   )
 
   ds = xr.open_dataset(
-      _INPUT.value, engine=xee.EarthEngineBackendEntrypoint, **grid_params
+      _INPUT.value,
+      engine='ee',
+      ee_init_if_necessary=True,
+      ee_init_kwargs=ee_init_kwargs,
+      **grid_params,
   )
-  template = xbeam.make_template(ds)
-  itemsize = max(variable.dtype.itemsize for variable in template.values())
-
-  with beam.Pipeline(runner=_RUNNER.value, argv=argv) as root:
-    _ = (
-        root
-        | xbeam.DatasetToChunks(ds, source_chunks)
-        | xbeam.Rechunk(
-            ds.sizes,
-            source_chunks,
-            target_chunks,
-            itemsize=itemsize,
-        )
-        | xbeam.ChunksToZarr(_OUTPUT.value, template, target_chunks)
+  with beam.Pipeline(runner=_RUNNER.value, argv=argv) as pipeline:
+    (
+        xbeam.Dataset.from_xarray(ds, source_chunks, pipeline=pipeline)
+        .rechunk(target_chunks)
+        .to_zarr(_OUTPUT.value)
     )
 
 
