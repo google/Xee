@@ -41,8 +41,9 @@ Defaults are:
 - `getitem_kwargs`: `max_retries=6`, `initial_delay=500` ms
 - `getinfo_kwargs`: `max_retries=6`, `initial_delay=1000` ms
 
-`helpers.extract_grid_params(...)` also supports `getinfo_kwargs` if metadata
-calls need tuning under quota pressure.
+`helpers.extract_grid_params(...)` and `helpers.fit_geometry(...)` (when
+passing an `ee.Geometry`) also support `getinfo_kwargs` if metadata calls
+need tuning under quota pressure.
 
 ## Can I open a computed `ee.ImageCollection`?
 Yes. Build the collection with filtering / mapping functions, then pass the resulting collection object directly to `xr.open_dataset(..., engine='ee')` with grid parameters.
@@ -60,7 +61,20 @@ To align with CF conventions (`[time, y, x]`) and reduce the need for transposes
 Your AOI may fall outside the dataset extent or the CRS mismatch caused an unexpected reprojection. Try matching source grid first to confirm availability.
 
 ## Do I need shapely geometries?
-Helpers accept shapely for convenience. If you already have an EE geometry, you can convert it to shapely with `shapely.geometry.shape(ee_geom.getInfo())`. Shapely makes reprojection and area reasoning simpler client-side.
+`fit_geometry` accepts **shapely geometries** or **ee.Geometry** only. Shapely
+is convenient for client-side reprojection and area reasoning. If you have an
+`ee.Geometry`, it is auto-converted via `getInfo()` (with `geometry_crs`
+defaulting to `'EPSG:4326'`).
+
+If you have an `ee.Feature`, `ee.FeatureCollection`, `ee.Image`, or
+`ee.ImageCollection`, call `.geometry()` first:
+```python
+# Correct
+fit_geometry(geometry=ee_feature.geometry(), ...)
+
+# Incorrect
+fit_geometry(geometry=ee_feature, ...)
+```
 
 ## `ds.to_netcdf()` fails with `ValueError: could not safely cast array from int64 to int32`
 Xee time coordinates are stored as `int64` (nanoseconds since epoch). The `scipy` netCDF writer only supports netCDF3, which is limited to `int32`, so the write fails when `scipy` is the only available backend.
