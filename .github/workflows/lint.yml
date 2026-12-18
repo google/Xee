@@ -39,7 +39,7 @@ jobs:
       uses: styfle/cancel-workflow-action@0.13.1
       with:
         access_token: ${{ github.token }}
-      if: ${{github.ref != 'refs/head/main'}}
+      if: ${{github.ref != 'refs/heads/main'}}
     - uses: actions/checkout@v7
     - name: Set up Python ${{ matrix.python-version }}
       uses: actions/setup-python@v7
@@ -54,7 +54,7 @@ jobs:
       uses: actions/cache@v6
       with:
         path: ${{ steps.pip-cache.outputs.dir }}
-        key: ${{ runner.os }}-pip-${{ hashFiles('**/setup.py') }}
+        key: ${{ runner.os }}-pip-${{ hashFiles('**/pyproject.toml') }}
     - name: Install Xee
       run: |
         pip install -e .[tests]
