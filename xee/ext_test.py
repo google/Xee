@@ -441,6 +441,16 @@ class GridHelpersTest(absltest.TestCase):
         rtol=1e-4,
     )
 
+  def test_fit_geometry_specify_shape_covers_unaligned_bounds(self):
+    """The grid must cover bounds which are not multiples of the pixel size."""
+    grid_dict = helpers.fit_geometry(
+        geometry=shapely.geometry.box(0.6, 0.6, 1.6, 1.6),
+        grid_shape=(2, 2),
+    )
+    np.testing.assert_allclose(
+        grid_dict['crs_transform'], (0.5, 0, 0.6, 0, -0.5, 1.6)
+    )
+
   def test_fit_geometry_value_error(self):
     """Test that a ValueError is raised for invalid scale/shape combinations."""
     geom = shapely.geometry.box(0, 0, 1, 1)  # Use a valid polygon
