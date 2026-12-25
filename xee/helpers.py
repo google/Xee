@@ -394,8 +394,13 @@ def fit_geometry(
       x_scale = round(x_scale, grid_scale_digits)
       y_scale = round(y_scale, grid_scale_digits)
 
-  grid_x_min = math.floor(x_min / x_scale) * x_scale
-  grid_y_max = math.ceil(y_max / abs(y_scale)) * abs(y_scale)
+  if grid_scale is not None:
+    grid_x_min = math.floor(x_min / x_scale) * x_scale
+    grid_y_max = math.ceil(y_max / abs(y_scale)) * abs(y_scale)
+  else:
+    # The inferred scale fits the bounds exactly, so moving the origin to a
+    # multiple of the scale would cut off part of the geometry.
+    grid_x_min, grid_y_max = x_min, y_max
 
   affine_transform = affine.Affine.translation(
       grid_x_min, grid_y_max
