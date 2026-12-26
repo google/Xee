@@ -831,10 +831,11 @@ class EarthEngineBackendArray(backends.BackendArray):
   ) -> np.typing.ArrayLike:
     key, squeeze_axes = self._key_to_slices(key)
 
-    # TODO(#13): honor step increments
-    strt, stop, _ = key[0].indices(self.shape[0])
-    hmin, hmax, _ = key[1].indices(self.shape[1])
-    wmin, wmax, _ = key[2].indices(self.shape[2])
+    # Pixels are requested for the contiguous range and the step is applied to
+    # the result. xarray only passes positive steps to basic indexing.
+    strt, stop, tstep = key[0].indices(self.shape[0])
+    hmin, hmax, hstep = key[1].indices(self.shape[1])
+    wmin, wmax, wstep = key[2].indices(self.shape[2])
     bbox = wmin, hmin, wmax, hmax
     i_range = stop - strt
     h_range = hmax - hmin
@@ -846,6 +847,8 @@ class EarthEngineBackendArray(backends.BackendArray):
       out = self.store.image_to_array(
           target_image, grid=self.store.project(bbox), dtype=self.dtype
       )
+      # _slice_collection() has already applied the step along the first axis.
+      out = out[:, ::hstep, ::wstep]
 
       if squeeze_axes:
         out = np.squeeze(out, squeeze_axes)
@@ -886,6 +889,7 @@ class EarthEngineBackendArray(backends.BackendArray):
         tiles[i][j][k] = arr
 
     out = np.block(tiles)  # pyrefly: ignore[no-matching-overload]
+    out = out[::tstep, ::hstep, ::wstep]
 
     if squeeze_axes:
       out = np.squeeze(out, squeeze_axes)
