@@ -7,6 +7,8 @@ from absl.testing import parameterized
 import affine
 import numpy as np
 import shapely
+import xarray
+from xarray.core import indexing
 import xee
 from xee import ext
 from xee import helpers
@@ -1042,6 +1044,36 @@ class RobustCallTest(absltest.TestCase):
       retries.robust_call(lambda: None, max_retries=-1)
     with self.assertRaises(ValueError):
       retries.robust_call(lambda: None, initial_delay=-1)
+
+
+class EEBackendArrayIndexingTest(parameterized.TestCase):
+
+  @parameterized.parameters((-1,), ({'index': 3, 'width': 3, 'height': 4},))
+  def test_slice_steps(self, chunks):
+    full = np.arange(4 * 6 * 8, dtype=np.float32).reshape(4, 6, 8)
+    store = mock.MagicMock(
+        n_images=4, shape_2d=(8, 6), chunks=chunks, executor_kwargs={}
+    )
+    store.PREFERRED_CHUNKS = ext.EarthEngineStore.PREFERRED_CHUNKS
+    store.project.side_effect = lambda bbox: bbox
+    store.image_to_array.side_effect = lambda images, grid, dtype: full[
+        images, grid[1] : grid[3], grid[0] : grid[2]
+    ]
+    dims = ('time', 'y', 'x')
+    key = dict(time=slice(0, None, 2), y=slice(None, None, -2), x=slice(1, 8, 3))
+
+    with mock.patch.object(
+        ext.EarthEngineBackendArray,
+        '_slice_collection',
+        lambda self, image_slice: image_slice,
+    ):
+      array = ext.EarthEngineBackendArray('band', store)
+      lazy = xarray.Variable(dims, indexing.LazilyIndexedArray(array))
+      actual = lazy.isel(key).values
+
+    np.testing.assert_array_equal(
+        actual, xarray.Variable(dims, full).isel(key).values
+    )
 
 
 if __name__ == '__main__':
